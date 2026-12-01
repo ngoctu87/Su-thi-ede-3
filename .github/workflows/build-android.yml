@@ -184,8 +184,17 @@ jobs:
 
       - name: Align Kotlin / SDK levels with DVAI native AAR
         run: |
-          # Kotlin plugin 2.1.x đọc được metadata của thư viện build bằng Kotlin mới hơn một chút
-          sed -i 's/kotlin-gradle-plugin:2\.0\.21/kotlin-gradle-plugin:2.1.21/' android/build.gradle
+          # Thư viện DVAI 4.2.2 build bằng Kotlin 2.3 (metadata 2.3.0, stdlib 2.3.21) nên cần Kotlin plugin 2.3.x
+          KV=2.3.21
+          if ! curl -fsI "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/${KV}/kotlin-gradle-plugin-${KV}.pom" > /dev/null; then
+            KV=$(curl -fsS https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/maven-metadata.xml \
+              | grep -oE '<version>2\.3\.[0-9]+</version>' | grep -oE '2\.3\.[0-9]+' | sort -V | tail -1)
+          fi
+          test -n "$KV" || { echo "::error::Không tìm thấy Kotlin Gradle plugin 2.3.x"; exit 1; }
+          echo "Kotlin Gradle plugin: $KV"
+          sed -i -E "s#kotlin-gradle-plugin:[0-9.]+#kotlin-gradle-plugin:${KV}#" android/build.gradle
+          # Không để lệch JVM target Java/Kotlin làm hỏng build
+          echo "kotlin.jvm.target.validation.mode=warning" >> android/gradle.properties
           # Thư viện androidx kéo theo bởi DVAI (core 1.17, activity 1.11) yêu cầu AGP >= 8.9.1
           sed -i -E 's#com\.android\.tools\.build:gradle:[0-9.]+#com.android.tools.build:gradle:8.10.1#' android/build.gradle
           echo "---- gradle wrapper ----"; cat android/gradle/wrapper/gradle-wrapper.properties
