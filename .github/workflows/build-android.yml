@@ -186,11 +186,14 @@ jobs:
         run: |
           # Kotlin plugin 2.1.x đọc được metadata của thư viện build bằng Kotlin mới hơn một chút
           sed -i 's/kotlin-gradle-plugin:2\.0\.21/kotlin-gradle-plugin:2.1.21/' android/build.gradle
+          # Thư viện androidx kéo theo bởi DVAI (core 1.17, activity 1.11) yêu cầu AGP >= 8.9.1
+          sed -i -E 's#com\.android\.tools\.build:gradle:[0-9.]+#com.android.tools.build:gradle:8.10.1#' android/build.gradle
+          echo "---- gradle wrapper ----"; cat android/gradle/wrapper/gradle-wrapper.properties
           # AAR của DVAI build với compileSdk cao hơn mặc định của Capacitor
           sed -i -E 's/compileSdkVersion = [0-9]+/compileSdkVersion = 36/; s/minSdkVersion = [0-9]+/minSdkVersion = 26/' android/variables.gradle
           echo "android.suppressUnsupportedCompileSdk=36" >> android/gradle.properties
           echo "---- android/variables.gradle ----"; cat android/variables.gradle
-          echo "---- kotlin plugin ----"; grep -n "kotlin-gradle-plugin" android/build.gradle
+          echo "---- plugins in android/build.gradle ----"; grep -nE "kotlin-gradle-plugin|com.android.tools.build" android/build.gradle
 
       - name: Tune Gradle memory for native build
         run: |
