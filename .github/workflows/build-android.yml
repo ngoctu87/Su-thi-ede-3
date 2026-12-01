@@ -71,6 +71,7 @@ jobs:
           "$SDKM" \
             "platform-tools" \
             "platforms;android-35" \
+            "platforms;android-36" \
             "build-tools;35.0.0" \
             "ndk;${NDK_VERSION}" \
             "cmake;3.22.1"
@@ -99,15 +100,109 @@ jobs:
       - name: Fix Kotlin plugin configuration for llama bridge
         run: node scripts/fix-dvai-kotlin-gradle.mjs
 
-      - name: Tune Gradle memory for native llama.cpp build
+      - name: Fix llama bridge Gradle dependency (use Maven Central cores)
+        run: |
+          cat > /tmp/fix-dvai-core.cjs <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+
+          const root = process.cwd();
+          const scope = path.join(root, 'node_modules', '@dvai-bridge');
+          const versionCache = {};
+
+          async function exists(url) {
+            try { const r = await fetch(url, { method: 'HEAD' }); return r.ok; } catch (e) { return false; }
+          }
+
+          async function pickVersion(artifact, wanted) {
+            if (versionCache[artifact]) return versionCache[artifact];
+            const base = 'https://repo1.maven.org/maven2/co/deepvoiceai/' + artifact + '/';
+            let chosen = null;
+            if (await exists(base + wanted + '/' + artifact + '-' + wanted + '.pom')) {
+              chosen = wanted;
+            } else {
+              const r = await fetch(base + 'maven-metadata.xml');
+              if (!r.ok) throw new Error('Khong doc duoc maven-metadata cua ' + artifact);
+              const xml = await r.text();
+              const all = [...xml.matchAll(/<version>([^<]+)<\/version>/g)].map(m => m[1]);
+              const major = wanted.split('.')[0];
+              let list = all.filter(v => v.split('.')[0] === major && !/[-+]/.test(v));
+              if (!list.length) list = all;
+              list.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+              // uu tien ban gan nhat KHONG vuot qua phien ban plugin (tranh lech API)
+              const notNewer = list.filter(v => v.localeCompare(wanted, undefined, { numeric: true }) <= 0);
+              if (notNewer.length) list = notNewer;
+              chosen = list[list.length - 1];
+            }
+            versionCache[artifact] = chosen;
+            return chosen;
+          }
+
+          // project(':x')  hoac  project(path: ':x')
+          const REF = /project\(\s*(?:path\s*:\s*)?['"]:([^'"]+)['"][^)]*\)/g;
+
+          async function patchFile(file, pkgVersion) {
+            let text = fs.readFileSync(file, 'utf8');
+            const names = [...new Set([...text.matchAll(REF)].map(m => m[1]))];
+            if (!names.length) { console.log('Khong co project() can vá: ' + file); return; }
+            console.log('::group::ORIGINAL ' + file);
+            text.split('\n').slice(0, 150).forEach((l, i) => console.log(String(i + 1).padStart(4) + ' | ' + l));
+            console.log('::endgroup::');
+            console.log('project() references:', names);
+            const map = {};
+            for (const name of names) {
+              const m = /^dvai-bridge-(android-[a-z0-9-]+)$/.exec(name);
+              if (!m) { console.log('Bo qua (khong phai module DVAI android): ' + name); continue; }
+              const v = await pickVersion(m[1], pkgVersion);
+              map[name] = 'co.deepvoiceai:' + m[1] + ':' + v;
+              console.log('  ' + name + ' -> ' + map[name]);
+            }
+            if (!Object.keys(map).length) return;
+            text = text.replace(REF, (full, name) => (map[name] ? JSON.stringify(map[name]) : full));
+            fs.writeFileSync(file, text);
+            console.log('::group::PATCHED ' + file);
+            text.split('\n').slice(0, 150).forEach((l, i) => console.log(String(i + 1).padStart(4) + ' | ' + l));
+            console.log('::endgroup::');
+          }
+
+          (async () => {
+            if (!fs.existsSync(scope)) throw new Error('Khong thay ' + scope);
+            console.log('Cac goi trong @dvai-bridge:', fs.readdirSync(scope));
+            let patched = 0;
+            for (const dir of fs.readdirSync(scope)) {
+              if (!dir.startsWith('capacitor')) continue;
+              const gradle = path.join(scope, dir, 'android', 'build.gradle');
+              if (!fs.existsSync(gradle)) continue;
+              const pkg = JSON.parse(fs.readFileSync(path.join(scope, dir, 'package.json'), 'utf8'));
+              await patchFile(gradle, pkg.version);
+              patched++;
+            }
+            console.log('Da kiem tra ' + patched + ' plugin Android.');
+          })().catch(e => { console.error(e); process.exit(1); });
+          EOF
+          node /tmp/fix-dvai-core.cjs
+
+      - name: Align Kotlin / SDK levels with DVAI native AAR
+        run: |
+          # Kotlin plugin 2.1.x đọc được metadata của thư viện build bằng Kotlin mới hơn một chút
+          sed -i 's/kotlin-gradle-plugin:2\.0\.21/kotlin-gradle-plugin:2.1.21/' android/build.gradle
+          # AAR của DVAI build với compileSdk cao hơn mặc định của Capacitor
+          sed -i -E 's/compileSdkVersion = [0-9]+/compileSdkVersion = 36/; s/minSdkVersion = [0-9]+/minSdkVersion = 26/' android/variables.gradle
+          echo "android.suppressUnsupportedCompileSdk=36" >> android/gradle.properties
+          echo "---- android/variables.gradle ----"; cat android/variables.gradle
+          echo "---- kotlin plugin ----"; grep -n "kotlin-gradle-plugin" android/build.gradle
+
+      - name: Tune Gradle memory for native build
         run: |
           echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" >> android/gradle.properties
 
       - name: Build debug APK
+        shell: bash
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace --no-daemon
+          # Ghi log ra file để trích lỗi ngắn gọn khi build hỏng (không bật --stacktrace cho log đỡ dài)
+          ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee gradle-build.log
 
       - name: Collect APK
         id: apk
@@ -156,6 +251,19 @@ jobs:
             echo "- Tải trực tiếp .apk: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Summarize Gradle error
+        if: failure()
+        run: |
+          if [ -f android/gradle-build.log ]; then
+            {
+              echo "## Lỗi build (trích từ Gradle)"
+              echo '```'
+              grep -n -A14 -E "What went wrong" android/gradle-build.log | head -60
+              echo '```'
+              echo "Chỉ cần copy đoạn trên gửi lại là đủ."
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Upload build reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -163,6 +271,7 @@ jobs:
           name: android-build-reports
           path: |
             android/**/build/reports/**
+            android/gradle-build.log
             android/gradle.properties
             android/build.gradle
             node_modules/@dvai-bridge/capacitor-llama/android/build.gradle
