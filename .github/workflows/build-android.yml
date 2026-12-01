@@ -35,6 +35,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Nếu repo chỉ chứa file .zip (chưa giải nén), tự giải nén ngay trên runner
+      - name: Unzip project if repo only contains a zip
+        run: |
+          if [ ! -f package.json ]; then
+            ZIP=$(find . -maxdepth 1 -name '*.zip' | head -n1)
+            if [ -z "$ZIP" ]; then
+              echo "::error::Repo không có package.json và cũng không có file .zip"
+              exit 1
+            fi
+            echo "Giải nén $ZIP"
+            unzip -q -o "$ZIP"
+          fi
+          ls -la
+
       - name: Setup Node 20
         uses: actions/setup-node@v4
         with:
