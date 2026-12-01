@@ -198,14 +198,17 @@ jobs:
       - name: Tune Gradle memory for native build
         run: |
           echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" >> android/gradle.properties
+          # Chạy trình biên dịch Kotlin trong tiến trình Gradle: đủ RAM và lỗi hiện rõ hơn
+          echo "kotlin.compiler.execution.strategy=in-process" >> android/gradle.properties
+          echo "kotlin.daemon.jvmargs=-Xmx3g" >> android/gradle.properties
 
       - name: Build debug APK
         shell: bash
         working-directory: android
         run: |
           chmod +x gradlew
-          # Ghi log ra file để trích lỗi ngắn gọn khi build hỏng (không bật --stacktrace cho log đỡ dài)
-          ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee gradle-build.log
+          # Ghi log ra file; phần tóm tắt lỗi ngắn gọn nằm ở mục Summary của lần chạy
+          ./gradlew assembleDebug --no-daemon --console=plain --stacktrace 2>&1 | tee gradle-build.log
 
       - name: Collect APK
         id: apk
@@ -257,13 +260,20 @@ jobs:
       - name: Summarize Gradle error
         if: failure()
         run: |
-          if [ -f android/gradle-build.log ]; then
+          LOG=android/gradle-build.log
+          if [ -f "$LOG" ]; then
             {
               echo "## Lỗi build (trích từ Gradle)"
+              echo ""
+              echo "### 1) What went wrong"
               echo '```'
-              grep -n -A14 -E "What went wrong" android/gradle-build.log | head -60
+              grep -n -A8 -E "What went wrong" "$LOG" | head -40
               echo '```'
-              echo "Chỉ cần copy đoạn trên gửi lại là đủ."
+              echo "### 2) Dòng lỗi của trình biên dịch (e:) và nguyên nhân gốc (Caused by)"
+              echo '```'
+              grep -nE "^e: |Caused by:|Internal compiler error|incompatible version|OutOfMemoryError|NoSuchMethodError|NoClassDefFoundError|IllegalStateException|AssertionError" "$LOG" | cut -c1-300 | head -40
+              echo '```'
+              echo "Chỉ cần copy hai khung trên gửi lại là đủ."
             } | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
