@@ -1,15 +1,20 @@
-name: Build Android APK from uploaded ZIP
+name: Build Android APK from ZIP V5
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - '*.zip'
+      - 'e_de_epic_ai_llm_offline_v5_kotlin_fix.zip'
       - '.github/workflows/build-from-zip.yml'
+
+permissions:
+  contents: read
 
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -17,7 +22,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '20'
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -25,32 +30,52 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Extract project ZIP
+      - name: Verify and extract V5 project ZIP
         shell: bash
         run: |
-          ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit)"
-          if [ -z "$ZIP_FILE" ]; then
-            echo "No project ZIP found in the repository root."
+          set -euo pipefail
+          ZIP_FILE="e_de_epic_ai_llm_offline_v5_kotlin_fix.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::Required V5 ZIP not found: $ZIP_FILE"
+            echo "Upload the V5 ZIP to the repository root with this exact filename."
             exit 1
           fi
+
+          unzip -tq "$ZIP_FILE"
           mkdir -p extracted-project
           unzip -oq "$ZIP_FILE" -d extracted-project
-          PACKAGE_FILE="$(find extracted-project -type f -name package.json -not -path '*/node_modules/*' -print -quit)"
-          if [ -z "$PACKAGE_FILE" ]; then
-            echo "package.json was not found inside the ZIP."
+
+          mapfile -t PACKAGE_FILES < <(find extracted-project -type f -name package.json -not -path '*/node_modules/*' -print)
+          if [ "${#PACKAGE_FILES[@]}" -eq 0 ]; then
+            echo "::error::package.json was not found inside the V5 ZIP."
+            exit 1
+          elif [ "${#PACKAGE_FILES[@]}" -gt 1 ]; then
+            echo "::error::Multiple package.json files found. Check the ZIP structure."
+            printf '%s\\n' "${PACKAGE_FILES[@]}"
             exit 1
           fi
-          APP_DIR="$(dirname "$PACKAGE_FILE")"
+
+          APP_DIR="$(dirname "${PACKAGE_FILES[0]}")"
           echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+          echo "Using project directory: $APP_DIR"
 
       - name: Install dependencies and build web app
+        shell: bash
         run: |
+          set -euo pipefail
           cd "$APP_DIR"
-          npm install
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
           npm run build
 
       - name: Create and sync Android project
+        shell: bash
         run: |
+          set -euo pipefail
           cd "$APP_DIR"
           if [ ! -d android ]; then
             npx cap add android
@@ -58,14 +83,27 @@ jobs:
           npx cap sync android
 
       - name: Build debug APK
+        shell: bash
         run: |
+          set -euo pipefail
           cd "$APP_DIR/android"
+          if [ ! -f gradlew ]; then
+            echo "::error::Gradle wrapper (android/gradlew) was not found."
+            exit 1
+          fi
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --stacktrace
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::APK was not found after Gradle build: $APK_PATH"
+            exit 1
+          fi
 
-      - name: Upload APK artifact
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: e-de-epic-ai-debug-apk
+          name: dam-san-ai-v5-debug-apk
           path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 7
+          
